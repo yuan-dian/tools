@@ -18,6 +18,7 @@ class Feign
     private static array $staticMap = [];
     private static ResponseMapping $responseMapping;
     private static ?\Closure $serviceResolver = null;
+    private static int $counter = 0;
 
     /**
      * 设置默认远程响应格式
@@ -43,6 +44,19 @@ class Feign
     public static function registerService(string $name, string $url): void
     {
         self::$staticMap[$name] = rtrim($url, '/');
+    }
+
+    /**
+     * 负载均衡：轮询选择实例
+     * @param array $instances 服务实例列表，每个元素包含 ip 和 port
+     */
+    public static function balanceSelect(array $instances): array
+    {
+        if (empty($instances)) {
+            throw new \RuntimeException('无可用服务实例');
+        }
+        self::$counter = (self::$counter + 1) % count($instances);
+        return $instances[self::$counter];
     }
 
     /**

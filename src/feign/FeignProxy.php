@@ -31,7 +31,7 @@ class FeignProxy
     ) {
     }
 
-    public function __call(string $method, array $args = []): mixed
+    public function __call(string $method, array $args): mixed
     {
         $ref = new ClassReflector($this->interfaceClass);
 
@@ -61,20 +61,34 @@ class FeignProxy
             $route,
             $body,
             $methodRef,
-            $ref,
-            $args
+            $ref
         ) {
             try {
                 $baseUrl = $this->resolveBaseUrl($serviceName);
                 $fullPath = $baseUrl . $basePath . $fullPathTemplate;
-                // 设置超时时间
-                $body[Option::TIMEOUT] = $route->timeout;
 
-                $response = $this->getHttpClient()->request($route->method, $fullPath, $body);
+                // 构建请求选项
+                $options = [
+                    Option::TIMEOUT => $route->timeout,
+                    Option::HEADERS => ['Accept' => 'application/json'],
+                ];
+
+                // 合并 options（headers 需要深度合并）
+                $mergedOptions = $options;
+                if (isset($body[Option::HEADERS])) {
+                    $mergedOptions[Option::HEADERS] = array_merge(
+                        $mergedOptions[Option::HEADERS] ?? [],
+                        $body[Option::HEADERS]
+                    );
+                    unset($body[Option::HEADERS]);
+                }
+                $mergedOptions = array_merge($mergedOptions, $body);
+
+                $response = $this->getHttpClient()->request($route->method, $fullPath, $mergedOptions);
 
                 return $this->wrapResult($response->getBody(), $serviceName, $methodRef, $ref);
             } catch (\Throwable $e) {
-                return $this->handleFallback($ref, $methodRef, $args, $e);
+                return $this->handleFallback($ref, $methodRef, [], $e);
             }
         }, $maxRetries);
     }
@@ -99,7 +113,10 @@ class FeignProxy
 
         // 2. 使用自定义服务解析器（Nacos）
         if ($this->serviceResolver) {
-            return ($this->serviceResolver)($serviceName);
+            $instance = ($this->serviceResolver)($serviceName);
+            if ($instance) {
+                return "http://{$instance['ip']}:{$instance['port']}";
+            }
         }
 
         throw new \RuntimeException("服务 [{$serviceName}] 未配置地址且未初始化 Nacos");
@@ -259,6 +276,7 @@ class FeignProxy
 
     /**
      * 降级处理
+     * 优先级：FallbackFactory > handleFallback > 自动兜底
      */
     private function handleFallback(
         ClassReflector $classRef,
@@ -266,13 +284,46 @@ class FeignProxy
         array $args,
         \Throwable $e,
     ): mixed {
-        // 自定义异常处理
+        // 1. 优先使用 FallbackFactory（可访问原始异常）
         if ($classRef->hasMethod('create')) {
             $factory = $classRef->getMethod('create')->invoke(null, $e);
             if (method_exists($factory, $methodRef->getName())) {
                 return $factory->{$methodRef->getName()}(...$args);
             }
         }
-        throw $e;
+
+        // 2. 使用传统 handleFallback
+        if ($classRef->hasMethod('handleFallback')) {
+            return $classRef->getMethod('handleFallback')->invoke(
+                null,
+                $methodRef->getName(),
+                $args,
+                $e
+            );
+        }
+
+        // 3. 业务异常直接抛出
+        if ($e instanceof FeignException) {
+            throw $e;
+        }
+
+        // 4. 网络异常自动兜底
+        return $this->autoFallback($methodRef, $e);
+    }
+
+    private function autoFallback(MethodReflector $methodRef, \Throwable $e): mixed
+    {
+        $t = $methodRef->getReturnType()?->getName() ?? 'mixed';
+
+        error_log("[Feign] {$methodRef->getName()} 网络异常降级: {$e->getMessage()}");
+
+        return match ($t) {
+            'int', 'integer' => 0,
+            'float', 'double' => 0.0,
+            'string' => '',
+            'bool', 'boolean' => false,
+            'array' => [],
+            default => null,
+        };
     }
 }
