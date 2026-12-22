@@ -610,24 +610,22 @@ class ArrUtil
      * 从数组中获取一个或指定数量的随机值。
      *
      * @param array $array
-     * @param int|null $number
+     * @param int $number
      * @return mixed
      * @date 2025/7/23 上午11:41
      * @author 原点 467490186@qq.com
      */
-    public static function random(array $array, ?int $number = null): mixed
+    public static function random(array $array, int $number = 1): mixed
     {
-        $requested = is_null($number) ? 1 : $number;
-
         $count = count($array);
 
-        if ($requested > $count) {
+        if ($number > $count) {
             throw new InvalidArgumentException(
-                "You requested {$requested} items, but there are only {$count} items available."
+                "You requested {$number} items, but there are only {$count} items available."
             );
         }
 
-        if (is_null($number)) {
+        if ($number === 1) {
             return $array[array_rand($array)];
         }
 
